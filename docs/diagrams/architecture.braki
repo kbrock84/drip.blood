@@ -1,0 +1,24 @@
+diagram[drip.blood   /   Local task ownership](down dark)
+
+top = group[01    Client    /    safe to disconnect](row gap 48 red) {
+  cmd = terminal[drip CLI | start, status, events](red round 216x74)
+  sock = [Unix socket | Same user only](red round 216x74)
+  api = [task/v1 | One JSON line](red round 216x74)
+  {cmd} <> {sock} <> {api}
+}
+core = group[02    Blood service    /    one exclusive owner](row gap 48 purple) {
+  run = [Runner | One pending task](purple round 216x74)
+  queue = [Due tasks | Service clock](purple round 216x74)
+  state = [Journal | Task and event](purple round 216x74)
+  {state} > {queue} > {run}
+}
+disk = group[03    Storage](row gap 48 teal) {
+  bills = db[provider.db | Simulated bills](teal round 216x74)
+  floor = file[confirmed | Acknowledged sequence](teal round 216x74)
+  tasks = db[worker.db | State and receipts](teal round 216x74)
+}
+
+{api} <requests and replies> {state}
+{run} <submit or inspect> {bills}
+{state} -commit> {tasks}
+{state} -confirm> {floor}

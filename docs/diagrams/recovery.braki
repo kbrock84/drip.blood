@@ -1,0 +1,21 @@
+diagram[drip.blood   /   Can we resume?](down dark)
+
+start = terminal[Restart | Acquire the owner lock](round red 256x76)
+store = [Validate both stores | Check identity and sequence](round purple 256x76)
+pending = [Pending or unknown | Inspect the latest bill](round purple 256x76)
+ready = [No outstanding work | Resume the queue](round teal 230x76)
+stop = [Inconsistent history | Refuse startup](round red 230x76)
+adopt = [Receipt matches | Commit done exactly once](round teal 230x76)
+hold = [Missing or unavailable | Hold all dispatch](round orange 230x76)
+grid(gap 90x60) {
+  ., {start}, .
+  ., {store}, {stop}
+  {ready}, {pending}, .
+  ., {adopt}, {hold}
+}
+{start} > {store}
+{store} -stale> {stop}
+{store} -inspect> {pending}
+{store} -clear> {ready}
+{pending} -found> {adopt}
+{pending} -unsure> {hold}
