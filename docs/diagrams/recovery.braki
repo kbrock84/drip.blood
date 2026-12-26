@@ -17,5 +17,6 @@ grid(gap 90x60) {
 {store} -stale> {stop}
 {store} -inspect> {pending}
 {store} -clear> {ready}
-{pending} -found> {adopt}
+{pending} -match> {adopt}
+{pending} -mismatch> {stop}
 {pending} -unsure> {hold}

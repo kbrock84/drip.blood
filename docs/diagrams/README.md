@@ -12,7 +12,7 @@ A start can outlive its client. The result is a UTF-8 byte count, so the complet
 
 ## Recovery after a crash
 
-A crash can happen after the provider commits and before the worker records the receipt. Startup inspects the original task ID and input before doing any more work.
+A crash can happen after the provider commits and before the worker records the receipt. Startup checks whether the bill matches the pending task by ID, input and delay. A mismatch stops startup. Missing evidence pauses dispatch.
 
 [![A matching bill completes a pending task. Uncertain work stays on hold. A journal behind its confirmation record prevents startup.](recovery.braki.svg)](recovery.braki)
 
