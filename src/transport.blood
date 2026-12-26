@@ -1,0 +1,82 @@
+namespace drip
+
+// One request per connection. Bound both the bytes and the total time spent
+// waiting, including partial lines from clients that disconnect or stall.
+priv fn line(fd: std.os.Fd, timeout: u64) -> str needs { std.sys.Net, std.sys.Clock, std.sys.Poll } {
+    let poll = std.sys.Poll.open() ?? return ""
+    defer { std.sys.Poll.close(mut poll) ?? () }
+    std.sys.Poll.register_fd(mut poll, fd.borrow(), std.sys.Token {raw:1}, std.sys.Interest.of(.Readable)) ?? return ""
+    let bytes = std.bytes.Bytes.new()
+    let until = std.sys.Clock.now() + timeout
+    while bytes.len() < 8192 {
+        let now = std.sys.Clock.now()
+        if now >= until { return "" }
+        let events: Vec<std.sys.PollEvent> = []
+        if (std.sys.Poll.wait(mut poll, mut events, .Some(until - now)) ?? 0) == 0 { return "" }
+        let start = bytes.len()
+        let n = std.sys.Net.recv_upto(fd, mut bytes, 8192 - start) ?? return ""
+        if n == 0 { return "" }
+        for i in start..bytes.len() {
+            if bytes.view_of()[i] == 10 {
+                if i+1 != bytes.len() { return "" }
+                return bytes.to_str_range(0,i) ?? ""
+            }
+        }
+    }
+    ""
+}
+
+fn client(r: Request) -> str needs { std.sys.Host } {
+    let fd = std.sys.Unix.connect(".drip/control.sock") ?? return problem("worker_unavailable")
+    defer { std.sys.Net.close_quiet(move fd) }
+    std.sys.Net.send(fd, "${std.json.encode(r)}\n") ?? return problem("send_failed")
+    let reply = line(fd, 5000000000)
+    if reply == "" { return problem("no_reply") }
+    reply
+}
+
+priv fn handle(fd: std.os.Fd, hold: str, active: bool) -> str needs { sql.Db, std.sys.Host } fails { sql.Error, std.sys.IoError } {
+    let peer = std.sys.Unix.peer(fd) ?? return problem("peer_error")
+    if std.os.current_euid() != .Some(peer.uid()) { return problem("forbidden") }
+    let raw = line(fd, 250000000)
+    let r = std.json.decode<Request>(raw) ?? return problem("bad_request")
+    if !valid(r) { return problem("bad_request") }
+    let out = request(r,active)?
+    if r.op == "start" { barrier("queued", hold) }
+    out
+}
+
+fn serve(store: i64, hold: str) needs { sql.Db, std.sys.Host } fails { sql.Error, std.sys.IoError } {
+    let signals = std.sys.Signals.open([.Int,.Term])?
+    defer { std.sys.Signals.close(move signals) ?? () }
+    let active = recover(store, hold == "unavailable")?
+    // Include a mutation committed just before a lost client acknowledgement.
+    confirm()?
+    let path = ".drip/control.sock"
+    if std.sys.Fs.exists(path)? {
+        if std.sys.Fs.stat(path)?.kind != .Other { fail sql.Error.Usage }
+        std.sys.Fs.remove(path)?
+    }
+    let listener = std.sys.Unix.listen_with_mode(path, 32, 0o600)?
+    defer { std.sys.Net.close_quiet(move listener); std.sys.Fs.remove(path) ?? () }
+    let poll = std.sys.Poll.open()?
+    defer { std.sys.Poll.close(mut poll) ?? () }
+    std.sys.Poll.register_fd(mut poll, listener.borrow(), std.sys.Token {raw:1}, std.sys.Interest.of(.Readable))?
+    let signal_fd = std.sys.Signals.poll_fd(signals) ?? fail sql.Error.Usage
+    std.sys.Poll.register_fd(mut poll, signal_fd, std.sys.Token {raw:2}, std.sys.Interest.of(.Readable))?
+    std.sys.Stdio.eprintln("drip.blood ready on $path")
+    loop {
+        if std.sys.Signals.try_recv(signals)? is .Some(_) { return }
+        let wait: Option<u64> = if active { work(store,hold)? } else { .None }
+        let events: Vec<std.sys.PollEvent> = []
+        if std.sys.Poll.wait(mut poll, mut events, wait)? > 0 {
+            if std.sys.Signals.try_recv(signals)? is .Some(_) { return }
+            if events[0].token.raw != 1 { continue }
+            let fd = std.sys.Unix.accept(listener)?
+            defer { std.sys.Net.close_quiet(move fd) }
+            let reply = handle(fd,hold,active)?
+            // A missing client never rolls back accepted work.
+            std.sys.Net.send(fd, "$reply\n") ?? ()
+        }
+    }
+}
