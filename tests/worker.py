@@ -112,6 +112,18 @@ class Worker(unittest.TestCase):
         self.assertEqual(self.cli("events", "a", "1")["events"], events[1:])
         self.check_bills(["a"])
 
+    def test_mismatched_receipt_refuses_startup(self):
+        self.crash("accepted")
+        # Keep the serial, ID, delay and byte count identical to the real bill.
+        with closing(sqlite3.connect(self.data / "provider.db")) as db:
+            with db:
+                changed = db.execute("UPDATE bill SET input='other' WHERE serial=1 AND id='a'")
+                self.assertEqual(changed.rowcount, 1)
+        self.cli("serve", ok=False)
+        with closing(sqlite3.connect(self.data / "worker.db")) as db:
+            self.assertEqual(db.execute("SELECT state FROM task WHERE id='a'").fetchone(), ("pending",))
+        self.check_bills(["a"])
+
     def test_lost_start_reply(self):
         self.crash("queued")
         self.launch()
