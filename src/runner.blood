@@ -1,0 +1,88 @@
+namespace drip
+
+// A second database is the external system of record for the offline runner.
+// No unique constraint on id. A duplicate submission really would add a bill.
+@derive(sql.Row)
+struct Bill {
+    serial: i64
+    id: str
+    input: str
+    delay_ms: i64
+    result: i64
+}
+
+fn create_provider(store: i64) needs { std.sys.Fs, std.sys.Clock } fails { sql.Error } {
+    provide { sql.sqlite.Open(".drip/provider.db", .{}) } {
+        durable()?
+        sql.exec_script("CREATE TABLE provider_v1(store INTEGER); CREATE TABLE bill(serial INTEGER PRIMARY KEY,id TEXT,input TEXT,delay_ms INTEGER,result INTEGER)")?
+        let _ = sql.exec("INSERT INTO provider_v1 VALUES(?)", [sql.int(store)])?
+    }
+}
+
+priv fn inspect(store: i64) -> Option<Bill> needs { std.sys.Fs, std.sys.Clock } fails { sql.Error } {
+    provide { sql.sqlite.Open(".drip/provider.db", .{}) } {
+        if sql.scalar<i64>("SELECT store FROM provider_v1", [])? != store { fail sql.Error.Usage }
+        sql.query_opt<Bill>("SELECT * FROM bill ORDER BY serial DESC LIMIT 1", [])?
+    }
+}
+
+priv fn submit(task: Task, store: i64) -> Bill needs { std.sys.Fs, std.sys.Clock } fails { sql.Error } {
+    provide { sql.sqlite.Open(".drip/provider.db", .{}) } {
+        durable()?
+        if sql.scalar<i64>("SELECT store FROM provider_v1", [])? != store { fail sql.Error.Usage }
+        let _ = sql.exec("INSERT INTO bill(id,input,delay_ms,result) VALUES(?,?,?,?)",
+            [sql.text(task.id),sql.text(task.input),sql.int(task.delay_ms),sql.int(task.input.len().to_i64())])?
+        sql.query_one<Bill>("SELECT * FROM bill ORDER BY serial DESC LIMIT 1", [])?
+    }
+}
+
+priv fn complete(task: Task, bill: Bill) needs { sql.Db, std.sys.Clock } fails { sql.Error } {
+    if task.id != bill.id || task.input != bill.input || task.delay_ms != bill.delay_ms { fail sql.Error.Usage }
+    transition(task, "done", "sim-${bill.serial}", bill.result, bill.serial)?
+}
+
+// One exclusive owner dispatches one task at a time. At most one receipt can
+// be ahead of the journal. A missing intent on restore must stop the service.
+fn recover(store: i64, unavailable: bool) -> bool needs { sql.Db, std.sys.Host } fails { sql.Error } {
+    let task = sql.query_opt<Task>("SELECT * FROM task WHERE state IN ('pending','unknown') LIMIT 1", [])?
+    let seen = sql.scalar<i64>("SELECT seen FROM journal_v1", [])?
+    let latest = inspect(store)?
+    let serial = match latest { .None => 0, .Some(bill) => bill.serial }
+    if serial < seen || serial > seen + 1 { fail sql.Error.Usage }
+    match task {
+        .None => {
+            if serial != seen { fail sql.Error.Usage }
+            true
+        },
+        .Some(t) => {
+            if unavailable || serial == seen {
+                if t.state == "pending" { transition(t, "unknown")? }
+                std.sys.Stdio.eprintln("Unconfirmed submission. Dispatch paused.")
+                return false
+            }
+            complete(t, latest ?? fail sql.Error.NotFound)?
+            true
+        }
+    }
+}
+
+// Only the offline test harness selects a barrier. SIGKILL here leaves the
+// on-disk state of each participant intact for a fresh process to inspect.
+fn barrier(point: str, target: str) needs { std.sys.Stdio, std.sys.Clock } {
+    if point != target { return }
+    std.sys.Stdio.eprintln("paused $point")
+    for _ in 0..60 { std.sys.Clock.sleep(std.time.millis(1000)) }
+}
+
+fn work(store: i64, hold: str) -> Option<u64> needs { sql.Db, std.sys.Host } fails { sql.Error } {
+    let task = sql.query_opt<Task>("SELECT * FROM task WHERE state='queued' ORDER BY due_ms LIMIT 1", [])? ?? return .None
+    let wait = task.due_ms - now_ms()
+    if wait > 0 { return .Some(if wait > 60000 { 60000000000u64 } else { wait.to_u64() * 1000000 }) }
+    transition(task, "pending")?
+    barrier("intent", hold)
+    let bill = submit(task, store)?
+    barrier("accepted", hold)
+    let pending = get_task(task.id)? ?? fail sql.Error.NotFound
+    complete(pending, bill)?
+    .Some(0)
+}

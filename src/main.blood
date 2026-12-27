@@ -1,0 +1,107 @@
+namespace drip
+
+@derive(std.Json)
+struct Request {
+    v: str
+    op: str
+    id: str = ""
+    input: str = ""
+    delay_ms: i64 = 0
+    after: i64 = 0
+}
+
+fn problem(code: str) -> str { "{\"ok\":false,\"error\":\"$code\"}" }
+
+fn valid(r: Request) -> bool {
+    if r.v != "task/v1" || r.after < 0 || r.delay_ms < 0 || r.delay_ms > 60000 || r.input.len() > 1024 { return false }
+    if r.op != "events" && r.after != 0 { return false }
+    if r.op != "start" && (r.delay_ms != 0 || r.input != "") { return false }
+    if r.op == "ping" { return r.id == "" }
+    if r.id == "" || r.id.len() > 96 { return false }
+    for i in 0..r.id.len() {
+        let c = r.id.byte(i)
+        if !(c >= 97 && c <= 122 || c >= 65 && c <= 90 || c >= 48 && c <= 57 || c == 45 || c == 95 || c == 46 || c == 47) { return false }
+    }
+    r.op == "status" || r.op == "start" || r.op == "cancel" || r.op == "events"
+}
+
+priv fn parse(a: Vec<str>) -> Option<Request> {
+    let n = a.len()
+    if n == 0 { return .None }
+    let r = Request { v:"task/v1", op:a[0].clone() }
+    if n >= 2 { r.id = a[1].clone() }
+    match r.op {
+        "start" => {
+            if n != 3 && n != 4 { return .None }
+            r.input = a[2].clone()
+            if n == 4 { r.delay_ms = std.num.parse_i64(a[3]) ?? return .None }
+        },
+        "events" => {
+            if n == 3 { r.after = std.num.parse_i64(a[2]) ?? return .None }
+            else if n != 2 { return .None }
+        },
+        "ping" => if n != 1 { return .None },
+        _ => if n != 2 { return .None },
+    }
+    if valid(r) { .Some(r) } else { .None }
+}
+
+priv fn init() needs { std.sys.Host } fails { sql.Error, std.sys.IoError } {
+    if std.sys.Fs.exists(".drip")? { fail sql.Error.Usage }
+    std.sys.Fs.create_dir_mode(".drip", 0o700)?
+    let store = std.sys.Clock.wall().ns
+    create_provider(store)?
+    provide { sql.sqlite.Open(".drip/worker.db", .{}) } {
+        durable()?
+        schema(store)?
+        confirm()?
+    }
+    std.sys.Stdio.eprintln("Initialized .drip. Run drip serve here.")
+}
+
+priv fn start_service(hold: str) needs { std.sys.Host } fails { sql.Error, std.sys.IoError } {
+    let data = std.sys.Fs.stat(".drip")?
+    if data.kind != .Dir || data.mode & 0o077 != 0 { fail sql.Error.Usage }
+    let lock = std.sys.Fs.try_lock_path(".drip/owner")? ?? fail sql.Error.Busy
+    defer { lock.release() }
+    for path in [".drip/worker.db",".drip/provider.db"] {
+        let file = std.sys.Fs.stat(path)?
+        if file.kind != .File || file.len == 0 { fail sql.Error.Usage }
+    }
+    provide { sql.sqlite.Open(".drip/worker.db", .{}) } {
+        durable()?
+        let store = sql.scalar<i64>("SELECT store FROM journal_v1", [])?
+        // Catch a worker-only restore even if the missing event never incurred a bill.
+        let text = std.sys.Fs.read_text(".drip/confirmed") ?? fail sql.Error.Usage
+        let confirmed = std.num.parse_i64(text) ?? fail sql.Error.Usage
+        if confirmed < 0 || sequence()? < confirmed { fail sql.Error.Usage }
+        serve(store, hold)?
+    }
+}
+
+priv fn usage() needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln("drip init | serve | ping\n     start ID TEXT [DELAY_MS]\n     status ID | events ID [AFTER] | cancel ID")
+}
+
+pub fn main() -> u8 needs { std.sys.Host } {
+    std.sys.Process.ignore_sigpipe()
+    let a = std.os.args()
+    if a.is_empty() || a[0] == "--help" { usage(); return 0 }
+    try {
+        if a[0] == "init" && a.len() == 1 {
+            init()?
+        } else if a[0] == "serve" && a.len() == 1 {
+            start_service(std.sys.Env.var("DRIP_TEST_FAULT") ?? "")?
+        } else {
+            let r = parse(a) ?? { usage(); return 2 }
+            let out = client(r)
+            std.sys.Stdio.write_out("$out\n")?
+            if !out.starts_with("{\"ok\":true,") { return 1 }
+        }
+        0
+    } catch {
+        std.sys.IoError {path,..} => { std.sys.Stdio.eprintln("drip: cannot access $path. Run drip init once in a new directory."); 1 },
+        sql.Error.Busy => { std.sys.Stdio.eprintln("drip: store already in use"); 1 },
+        _ => { std.sys.Stdio.eprintln("drip: refusing to modify an existing, invalid or inconsistent store"); 1 },
+    }
+}

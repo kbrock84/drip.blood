@@ -1,0 +1,108 @@
+namespace drip
+
+@derive(sql.Row, std.Json)
+struct Task {
+    id: str
+    state: str
+    input: str
+    delay_ms: i64
+    due_ms: i64
+    receipt: str
+    result: i64
+}
+
+@derive(sql.Row, std.Json)
+struct Event {
+    seq: i64
+    state: str
+    at_ms: i64
+}
+
+fn durable() needs { sql.sqlite.Sqlite } fails { sql.Error } {
+    sql.sqlite.Sqlite.pragma_exec("synchronous = FULL")?
+    if sql.sqlite.Sqlite.pragma_i64("synchronous")? != 2 ||
+        sql.sqlite.Sqlite.pragma_str("journal_mode")? != "wal" { fail sql.Error.Usage }
+}
+
+fn schema(store: i64) needs { sql.Db } fails { sql.Error } {
+    sql.exec_script("CREATE TABLE journal_v1(store INTEGER, seen INTEGER)")?
+    sql.exec_script("CREATE TABLE task(id TEXT PRIMARY KEY, state TEXT NOT NULL, input TEXT NOT NULL, delay_ms INTEGER, due_ms INTEGER, receipt TEXT DEFAULT '', result INTEGER DEFAULT -1)")?
+    sql.exec_script("CREATE INDEX ready ON task(state,due_ms)")?
+    sql.exec_script("CREATE TABLE event(seq INTEGER PRIMARY KEY, id TEXT, state TEXT, at_ms INTEGER)")?
+    sql.exec_script("CREATE INDEX history ON event(id,seq)")?
+    let _ = sql.exec("INSERT INTO journal_v1 VALUES(?,0)", [sql.int(store)])?
+}
+
+fn now_ms() -> i64 needs { std.sys.Clock } { std.sys.Clock.wall().ns / 1000000 }
+
+fn get_task(id: str) -> Option<Task> needs { sql.Db } fails { sql.Error } {
+    sql.query_opt<Task>("SELECT * FROM task WHERE id=?", [sql.text(id)])?
+}
+
+priv fn record(id: str, state: str, at: i64) needs { sql.Db } fails { sql.Error } {
+    let _ = sql.exec("INSERT INTO event(id,state,at_ms) VALUES(?,?,?)", [sql.text(id),sql.text(state),sql.int(at)])?
+}
+
+// The caller holds the single installation lock. Commit every state and event together.
+fn transition(task: Task, state: str, receipt: str = "", result: i64 = -1, serial: i64 = 0) needs { sql.Db, std.sys.Clock } fails { sql.Error } {
+    let at = now_ms()
+    sql.tx_write(|mut tx: sql.Tx| {
+        provide { sql.InTx(tx.id()) } {
+            let changed = sql.exec("UPDATE task SET state=?,receipt=?,result=? WHERE id=? AND state=?",
+                [sql.text(state),sql.text(receipt),sql.int(result),sql.text(task.id),sql.text(task.state)])?
+            if changed != 1 { fail sql.Error.Transaction }
+            if state == "done" {
+                let advanced = sql.exec("UPDATE journal_v1 SET seen=? WHERE seen=?", [sql.int(serial),sql.int(serial - 1)])?
+                if advanced != 1 { fail sql.Error.Transaction }
+            }
+            record(task.id, state, at)?
+        }
+    })?
+}
+
+fn sequence() -> i64 needs { sql.Db } fails { sql.Error } {
+    sql.scalar_opt<i64>("SELECT seq FROM event ORDER BY seq DESC LIMIT 1", [])? ?? 0
+}
+
+// Keep a floor for acknowledged client mutations outside the database.
+// This detects an older journal, not a rollback of the entire volume.
+fn confirm() needs { sql.Db, std.sys.Fs } fails { sql.Error, std.sys.IoError } {
+    let seq = sequence()?
+    std.sys.Fs.write_durable(".drip/confirmed", "$seq", .Stable)?
+}
+
+fn request(r: Request, active: bool) -> str needs { sql.Db, std.sys.Clock, std.sys.Fs } fails { sql.Error, std.sys.IoError } {
+    if r.op == "ping" { return "{\"ok\":true,\"version\":\"task/v1\",\"dispatch\":${std.json.encode(active)}}" }
+    let at = now_ms()
+    match get_task(r.id)? {
+        .Some(task) => {
+            if r.op == "start" && (r.input != task.input || r.delay_ms != task.delay_ms) {
+                return problem("conflict")
+            }
+            if r.op == "cancel" && task.state != "cancelled" {
+                if task.state != "queued" { return problem("too_late") }
+                transition(task, "cancelled")?
+                confirm()?
+            }
+            if r.op == "events" {
+                let events = sql.query_as<Event>("SELECT seq,state,at_ms FROM event WHERE id=? AND seq>? ORDER BY seq LIMIT 64",
+                    [sql.text(r.id),sql.int(r.after)])?
+                return "{\"ok\":true,\"events\":${std.json.encode(events)}}"
+            }
+        },
+        .None => {
+            if r.op != "start" { return problem("not_found") }
+            if !active { return problem("paused") }
+            sql.tx_write(|mut tx: sql.Tx| {
+                provide { sql.InTx(tx.id()) } {
+                    let _ = sql.exec("INSERT INTO task(id,state,input,delay_ms,due_ms) VALUES(?,'queued',?,?,?)",
+                        [sql.text(r.id),sql.text(r.input),sql.int(r.delay_ms),sql.int(at + r.delay_ms)])?
+                    record(r.id, "queued", at)?
+                }
+            })?
+            confirm()?
+        }
+    }
+    let current = get_task(r.id)? ?? fail sql.Error.NotFound
+    "{\"ok\":true,\"task\":${std.json.encode(current)}}"
+}

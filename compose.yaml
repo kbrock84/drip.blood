@@ -1,0 +1,18 @@
+services:
+  drip:
+    build: .
+    image: drip.blood:local
+    network_mode: none
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    volumes:
+      - state:/data
+    healthcheck:
+      test: ["CMD", "drip", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+      start_period: 2s
+volumes:
+  state:
