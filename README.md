@@ -4,6 +4,15 @@ A local, durable task worker written in Blood. Start a task, close the client an
 
 **Offline prototype.** The only runner counts the UTF-8 bytes in a string. Each submission writes a receipt in a second database. The simulated provider allows duplicate bills, so the tests can catch a second submission. No shell commands, agents, network calls or credentials are involved in task execution.
 
+[Architecture and flow diagrams](docs/diagrams/README.md)
+
+<details>
+<summary>View the architecture in Braki</summary>
+
+[![Architecture and data flow](docs/diagrams/architecture.braki.svg)](docs/diagrams/architecture.braki)
+
+</details>
+
 ## Try it in Docker
 
 Build on x86-64 Linux with [Blood 0.0.23](https://github.com/anomalyco/blood/releases/tag/v0.0.23), Make and Docker Compose. The image packages the locally compiled executable. Tested on Ubuntu 26.04 under WSL.
