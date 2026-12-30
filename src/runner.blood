@@ -11,7 +11,7 @@ struct Bill {
     result: i64
 }
 
-fn create_provider(store: i64) needs { std.sys.Fs, std.sys.Clock } fails { sql.Error } {
+fn create_provider(store: i64) needs { std.sys.Fs, std.sys.Clock, std.sys.Random } fails { sql.Error } {
     provide { sql.sqlite.Open(".drip/provider.db", .{}) } {
         durable()?
         sql.exec_script("CREATE TABLE provider_v1(store INTEGER); CREATE TABLE bill(serial INTEGER PRIMARY KEY,id TEXT,input TEXT,delay_ms INTEGER,result INTEGER)")?
@@ -19,14 +19,14 @@ fn create_provider(store: i64) needs { std.sys.Fs, std.sys.Clock } fails { sql.E
     }
 }
 
-priv fn inspect(store: i64) -> Option<Bill> needs { std.sys.Fs, std.sys.Clock } fails { sql.Error } {
+priv fn inspect(store: i64) -> Option<Bill> needs { std.sys.Fs, std.sys.Clock, std.sys.Random } fails { sql.Error } {
     provide { sql.sqlite.Open(".drip/provider.db", .{}) } {
         if sql.scalar<i64>("SELECT store FROM provider_v1", [])? != store { fail sql.Error.Usage }
         sql.query_opt<Bill>("SELECT * FROM bill ORDER BY serial DESC LIMIT 1", [])?
     }
 }
 
-priv fn submit(task: Task, store: i64) -> Bill needs { std.sys.Fs, std.sys.Clock } fails { sql.Error } {
+priv fn submit(task: Task, store: i64) -> Bill needs { std.sys.Fs, std.sys.Clock, std.sys.Random } fails { sql.Error } {
     provide { sql.sqlite.Open(".drip/provider.db", .{}) } {
         durable()?
         if sql.scalar<i64>("SELECT store FROM provider_v1", [])? != store { fail sql.Error.Usage }
