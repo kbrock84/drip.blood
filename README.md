@@ -31,6 +31,14 @@ Look for `done`, receipt `sim-1` and result `5` on a fresh volume. Repeat the sa
 
 For a harder test run `make test-container`. In a separate throwaway Compose project this kills the first container after provider acceptance, creates a fresh worker, retries the original request and verifies the next new task gets `sim-2`. Only that test project's volume is removed.
 
+## Development releases
+
+The [release workflow](.github/workflows/ci.yml) tests the next development version on pull requests and pushes to `main`. Only a successful Linux build of the current `main` tip can commit the version and push its annotated tag. The two updates land together. Reruns skip a superseded commit.
+
+`package.blood` supplies the SemVer base. For example, `0.1.1-dev` becomes `0.1.2-dev` with tag `v0.1.2-dev`. Major and minor changes require an explicit change to the base. Use `drip --version` to see the installed version without starting a worker.
+
+[Release diagram](docs/diagrams/dev-release.braki.svg) · Run `bash tools/test-dev-release.sh` to rehearse with a temporary local Git remote.
+
 ## Run directly
 
 ```sh
