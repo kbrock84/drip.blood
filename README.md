@@ -15,7 +15,7 @@ A local, durable task worker written in Blood. Start a task, close the client an
 
 ## Try it in Docker
 
-Build on x86-64 Linux with [Blood 0.0.23](https://github.com/anomalyco/blood/releases/tag/v0.0.23), Make and Docker Compose. The image packages the locally compiled executable. Tested on Ubuntu 26.04 under WSL.
+Build on x86-64 Linux with [Blood 0.0.28](https://github.com/anomalyco/blood/releases/tag/v0.0.28), Make and Docker Compose. The image packages the locally compiled executable. Tested on Ubuntu 26.04 under WSL.
 
 ```sh
 make image
@@ -36,6 +36,8 @@ For a harder test run `make test-container`. In a separate throwaway Compose pro
 The [release workflow](.github/workflows/ci.yml) tests the next development version on pull requests and pushes to `main`. Only a successful Linux build of the current `main` tip can commit the version and push its annotated tag. The two updates land together. Reruns skip a superseded commit.
 
 `package.blood` supplies the SemVer base. For example, `0.1.1-dev` becomes `0.1.2-dev` with tag `v0.1.2-dev`. Major and minor changes require an explicit change to the base. Use `drip --version` to see the installed version without starting a worker.
+
+Each day the workflow checks the Blood compiler and standard packages for patches on the current major, minor and release channel. You can also run **Linux** manually on `main`. A read-only job resolves exact versions and checksums. The Linux and container recovery tests must pass before the same changes and the next development tag land together. An empty check leaves the version alone.
 
 [Release diagram](docs/diagrams/dev-release.braki.svg) · Run `bash tools/test-dev-release.sh` to rehearse with a temporary local Git remote.
 
