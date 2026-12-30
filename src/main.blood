@@ -80,7 +80,7 @@ priv fn start_service(hold: str) needs { std.sys.Host } fails { sql.Error, std.s
 }
 
 priv fn usage() needs { std.sys.Stdio } {
-    std.sys.Stdio.eprintln("drip init | serve | ping\n     start ID TEXT [DELAY_MS]\n     status ID | events ID [AFTER] | cancel ID")
+    std.sys.Stdio.eprintln("drip --version | init | serve | ping\n     start ID TEXT [DELAY_MS]\n     status ID | events ID [AFTER] | cancel ID")
 }
 
 pub fn main() -> u8 needs { std.sys.Host } {
@@ -88,6 +88,10 @@ pub fn main() -> u8 needs { std.sys.Host } {
     let a = std.os.args()
     if a.is_empty() || a[0] == "--help" { usage(); return 0 }
     try {
+        if a.len() == 1 && a[0] == "--version" {
+            std.sys.Stdio.write_out("drip $RELEASE_VERSION\n")?
+            return 0
+        }
         if a[0] == "init" && a.len() == 1 {
             init()?
         } else if a[0] == "serve" && a.len() == 1 {
